@@ -1,0 +1,21 @@
+# Render Blueprint: deploys the Express API as a free web service.
+# In Render: New + -> Blueprint -> pick this repository.
+# You'll be asked for DATABASE_URL: paste the Neon connection string.
+services:
+  - type: web
+    name: staff-absence-api
+    runtime: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm ci
+    startCommand: npm start          # applies migrations, then starts the API
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        sync: false                  # secret: entered in the Render dashboard
+      - key: CORS_ORIGIN
+        value: https://khievpov.github.io
+      - key: SEED_IF_EMPTY           # load sample data on the very first start
+        value: "true"

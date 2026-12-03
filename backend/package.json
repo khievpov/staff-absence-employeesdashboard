@@ -5,18 +5,22 @@
   "main": "src/server.js",
   "type": "commonjs",
   "scripts": {
-    "start": "node src/server.js",
+    "start": "node db/migrate.js && node src/server.js",
     "dev": "node --watch src/server.js",
     "migrate": "node db/migrate.js",
     "seed": "node db/seed.js",
     "import-json": "node db/import-json.js",
     "setup": "npm run migrate && npm run seed",
-    "test": "node --test"
+    "test": "node --test",
+    "copy-data": "node db/copy-data.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
     "dotenv": "^18.0.10",
     "express": "^4.21.2",
     "pg": "^8.23.1"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

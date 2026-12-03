@@ -4,7 +4,10 @@ const { errorHandler, notFound } = require('./middleware/errorHandler');
 
 function createApp() {
   const app = express();
-  app.use(cors({ origin: process.env.CORS_ORIGIN || true }));
+  // CORS_ORIGIN: comma-separated list of sites allowed to call the API
+  // (e.g. https://khievpov.github.io). Unset = allow any origin (local dev).
+  const origins = (process.env.CORS_ORIGIN || '').split(',').map((s) => s.trim()).filter(Boolean);
+  app.use(cors({ origin: origins.length ? origins : true }));
   app.use(express.json({ limit: '100kb' }));
 
   app.use('/api', require('./routes/meta'));

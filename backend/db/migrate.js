@@ -25,8 +25,13 @@ async function ensureDatabase(connectionString) {
   }
 }
 
+const isLocal = (connectionString) =>
+  ['localhost', '127.0.0.1', '::1', '[::1]'].includes(new URL(connectionString).hostname);
+
 async function migrate(connectionString, { log = console.log } = {}) {
-  await ensureDatabase(connectionString);
+  // Hosted providers (Neon, Render...) create the database for you and often
+  // don't allow connecting to the admin "postgres" database.
+  if (isLocal(connectionString)) await ensureDatabase(connectionString);
   const client = new Client({ connectionString });
   await client.connect();
   try {
@@ -58,8 +63,25 @@ module.exports = { migrate, ensureDatabase };
 
 if (require.main === module) {
   require('dotenv').config({ quiet: true, path: path.join(__dirname, '..', '.env') });
-  migrate(process.env.DATABASE_URL).catch((err) => {
-    console.error(err.message);
-    process.exit(1);
-  });
+  migrate(process.env.DATABASE_URL)
+    .then(() => (process.env.SEED_IF_EMPTY === 'true' ? seedIfEmpty() : null))
+    .catch((err) => {
+      console.error(err.message);
+      process.exit(1);
+    });
+}
+
+/** Load sample data only when there are no employees yet (first deploy). */
+async function seedIfEmpty() {
+  const db = require('../src/db');
+  try {
+    const { n } = await db.one('SELECT COUNT(*) AS n FROM employees');
+    if (n) return;
+    const { loadData } = require('./load');
+    const { buildSeed } = require('../src/seedData');
+    const r = await loadData(db, buildSeed());
+    console.log(`Database was empty: loaded ${r.employees} sample employees and ${r.absences} absences.`);
+  } finally {
+    await db.pool.end();
+  }
 }
