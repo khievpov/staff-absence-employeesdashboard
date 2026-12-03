@@ -56,6 +56,24 @@ To change the schema, add a new file such as `db/migrations/002_add_manager.sql`
 - An exclusion constraint (`absences_no_overlap`) stops the database from storing two pending or approved absences for the same employee on overlapping dates.
 - Absence requests lock the employee row while they are checked, so two requests sent at the same moment can't both pass the overlap or leave-balance checks.
 
+## Deploy the frontend to GitHub Pages
+
+Live site: https://khievpov.github.io/staff-absence-employeesdashboard/
+
+GitHub Pages only serves static files, so it hosts the **Vue frontend only**. The Express API and PostgreSQL must run somewhere else (for example Render, Railway or Fly.io with a hosted Postgres such as Neon or Supabase). Until an API is hosted, the Pages site loads but shows "This site has no API configured".
+
+To deploy or update the site:
+
+```bash
+cd frontend
+cp .env.production.example .env.production   # first time: set VITE_API_URL to your hosted API
+npm run deploy
+```
+
+`npm run deploy` builds the app for the `/staff-absence-employeesdashboard/` path and pushes `dist/` to the `gh-pages` branch. GitHub updates the site within a minute or two. The build also creates `404.html`, so links like `/absences` work after a page refresh.
+
+On the hosted API, set `DATABASE_URL` to the hosted Postgres and run `npm run migrate` once. You can set `CORS_ORIGIN=https://khievpov.github.io` so that only the Pages site can call it.
+
 ## Features
 
 - **Dashboard**: active staff, who is out today, pending requests, approved days this year, upcoming absences, monthly trend, and breakdowns by type and department.

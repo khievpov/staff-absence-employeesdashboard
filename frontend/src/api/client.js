@@ -8,18 +8,31 @@ export class ApiError extends Error {
   }
 }
 
+// Where the Express API lives. In development it's empty, so requests go to
+// /api and Vite forwards them to localhost:3000. For a hosted build (GitHub
+// Pages), set VITE_API_URL to the API's address, e.g. https://my-api.onrender.com
+const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+const API_BASE = `${API_ORIGIN}/api`;
+const NOT_REACHABLE = API_ORIGIN
+  ? `Cannot reach the API at ${API_ORIGIN}. It may be starting up — try again in a minute.`
+  : import.meta.env.PROD
+    ? 'This site has no API configured. Build it with VITE_API_URL set to your hosted API address.'
+    : 'Cannot reach the server. Is the API running on port 3000?';
+
 async function request(method, path, body) {
   let res;
   try {
-    res = await fetch(`/api${path}`, {
+    res = await fetch(`${API_BASE}${path}`, {
       method,
       headers: body ? { 'Content-Type': 'application/json' } : {},
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch {
-    throw new ApiError(0, 'Cannot reach the server. Is the API running on port 3000?');
+    throw new ApiError(0, NOT_REACHABLE);
   }
   if (res.status === 204) return null;
+  const isJson = (res.headers.get('content-type') || '').includes('application/json');
+  if (!isJson) throw new ApiError(res.status, NOT_REACHABLE); // e.g. an HTML 404 page, not our API
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(res.status, data.error || `Request failed (${res.status})`, data.details);
   return data;
