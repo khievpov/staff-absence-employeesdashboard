@@ -62,27 +62,22 @@ To change the schema, add a new file such as `db/migrations/002_add_manager.sql`
 |---|---|---|
 | Frontend (Vue) | GitHub Pages | https://khievpov.github.io/staff-absence-employeesdashboard/ |
 | API (Express) | Render free web service | `https://staff-absence-api.onrender.com` (or similar) |
-| Database | Neon free PostgreSQL | from the Neon dashboard |
+| Database | Render free PostgreSQL 17 | created by the same Blueprint |
 
-### 1. Database: Neon
-
-1. Sign up at https://neon.tech and create a project. Choose the region closest to your Render region.
-2. Copy the **connection string**. It looks like `postgresql://user:password@ep-xxx.neon.tech/neondb?sslmode=require`. Keep it private.
-
-### 2. API: Render
+### 1–2. Database and API: Render Blueprint
 
 1. Sign up at https://render.com with GitHub.
-2. Choose **New + → Blueprint**, then pick this repository. Render reads [`render.yaml`](render.yaml).
-3. When asked for `DATABASE_URL`, paste the Neon connection string, then **Apply**.
+2. Choose **New + → Blueprint**, then pick this repository. Render reads [`render.yaml`](render.yaml) and lists **staff-absence-db** (PostgreSQL) and **staff-absence-api** (web service), both Free.
+3. Click **Deploy Blueprint**. Render creates the database, sets the API's `DATABASE_URL` automatically, and starts the API.
 4. On every start, `npm start` creates or updates the tables. On the very first start it also loads sample data (`SEED_IF_EMPTY=true`).
 5. Open `https://<your-service>.onrender.com/api/health`. It should show `{"ok":true,"database":"up"}`.
 
-The free plan sleeps after 15 minutes without traffic, so the first request after that takes about 30–60 seconds.
+The free web service sleeps after 15 minutes without traffic, so the first request after that takes about 30–60 seconds. **Render's free database expires 30 days after creation** unless you upgrade it. To switch to Neon later, which is free with no expiry, set the API's `DATABASE_URL` to the Neon connection string in Render → Environment.
 
-**To copy your local data to Neon** (this replaces the sample data there), run from `backend/`:
+**To copy your local data to Render's database** (this replaces the sample data), open the database in Render → **Connect** → copy the **External Database URL**. Then run from `backend/`, adding `?sslmode=require` to the end of the URL:
 
 ```bash
-npm run copy-data -- "postgresql://...your Neon connection string..."
+npm run copy-data -- "postgresql://staff:...@....render.com/staff_absence?sslmode=require"
 ```
 
 ### 3. Frontend: GitHub Pages

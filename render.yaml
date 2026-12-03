@@ -1,6 +1,17 @@
-# Render Blueprint: deploys the Express API as a free web service.
-# In Render: New + -> Blueprint -> pick this repository.
-# You'll be asked for DATABASE_URL: paste the Neon connection string.
+# Render Blueprint: creates the PostgreSQL database and the Express API,
+# and connects them. In Render: New + -> Blueprint -> pick this repository.
+# Nothing to paste: DATABASE_URL is filled in from the database below.
+#
+# Note: Render's free database expires 30 days after creation unless you
+# upgrade it to a paid plan (Render emails you before that happens).
+
+databases:
+  - name: staff-absence-db
+    plan: free
+    databaseName: staff_absence
+    user: staff
+    postgresMajorVersion: "17"
+
 services:
   - type: web
     name: staff-absence-api
@@ -13,8 +24,10 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
-      - key: DATABASE_URL
-        sync: false                  # secret: entered in the Render dashboard
+      - key: DATABASE_URL            # internal address of the database above
+        fromDatabase:
+          name: staff-absence-db
+          property: connectionString
       - key: CORS_ORIGIN
         value: https://khievpov.github.io
       - key: SEED_IF_EMPTY           # load sample data on the very first start
