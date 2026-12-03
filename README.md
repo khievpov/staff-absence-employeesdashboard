@@ -4,13 +4,28 @@ Dashboard for tracking employee absences.
 
 - **frontend/**: Vue 3 + Vite + Vue Router
 - **backend/**: Node.js + Express REST API with validation and business rules
+- **PostgreSQL 17**: runs in Docker (`docker-compose.yml`) on port **5444**
 
 ## Run it
 
-Use two terminals.
+You need Node.js 18 or newer and Docker Desktop.
+
+**1. Start the database** (from the project folder):
 
 ```bash
-cd backend && npm install && npm run dev      # API on http://localhost:3000/api
+docker compose up -d
+```
+
+**2. Set up the backend** (first time only). This creates `.env`, creates the tables and loads sample data:
+
+```bash
+cd backend && npm install && cp .env.example .env && npm run setup
+```
+
+**3. Start the API and the UI** in two terminals:
+
+```bash
+cd backend && npm run dev      # API on http://localhost:3000/api
 ```
 
 ```bash
@@ -19,13 +34,27 @@ cd frontend && npm install && npm run dev     # UI on http://localhost:5173
 
 The Vite dev server forwards `/api` requests to port 3000.
 
-Data is stored in `backend/data/db.json`, which is created with sample data on first start. To reset it, run `npm run seed` in `backend/`, then restart the API. To use a real database, replace `backend/src/db.js`; the services only call its `all / findById / insert / update / remove` functions.
+### Database commands (run in `backend/`)
 
-Run the API tests:
+| Command | What it does |
+|---|---|
+| `npm run migrate` | Applies new SQL files from `db/migrations/` (each runs once) |
+| `npm run seed` | **Replaces all data** with the sample data |
+| `npm run import-json [file]` | **Replaces all data** with the contents of an old `data/db.json` file |
+| `npm test` | Runs the API tests against a separate `staff_absence_test` database |
 
-```bash
-cd backend && npm test
-```
+To open a SQL shell: `docker exec -it staff-absence-db psql -U staff -d staff_absence`
+
+The connection string is `DATABASE_URL` in `backend/.env`. To use another PostgreSQL server (for example a hosted one), change it there and run `npm run migrate`.
+
+To change the schema, add a new file such as `db/migrations/002_add_manager.sql` and run `npm run migrate`. Don't edit files that have already been applied.
+
+### Database schema
+
+- **employees**: `code` and `lower(email)` are unique. CHECK constraints cover the status and leave quota.
+- **absences**: `employee_id` references employees with `ON DELETE RESTRICT`. CHECK constraints cover type, status, end ≥ start, and half day only on single-day requests.
+- An exclusion constraint (`absences_no_overlap`) stops the database from storing two pending or approved absences for the same employee on overlapping dates.
+- Absence requests lock the employee row while they are checked, so two requests sent at the same moment can't both pass the overlap or leave-balance checks.
 
 ## Features
 

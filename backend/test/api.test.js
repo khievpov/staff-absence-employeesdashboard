@@ -1,7 +1,15 @@
-process.env.DB_FILE = ':memory:';
+// Runs against TEST_DATABASE_URL (never the dev database). It is created,
+// migrated and reloaded with sample data before every test.
+require('dotenv').config({ quiet: true });
+
+if (!process.env.TEST_DATABASE_URL) throw new Error('Set TEST_DATABASE_URL in backend/.env');
+process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
 
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
+const { migrate } = require('../db/migrate');
+const { loadData } = require('../db/load');
+const { buildSeed } = require('../src/seedData');
 const { createApp } = require('../src/app');
 const db = require('../src/db');
 const { today, addDays, isWeekend } = require('../src/utils/dates');
@@ -10,12 +18,16 @@ let server;
 let base;
 
 before(async () => {
+  await migrate(process.env.TEST_DATABASE_URL, { log: () => {} });
   server = createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
   base = `http://localhost:${server.address().port}/api`;
 });
-after(() => server.close());
-beforeEach(() => db.reset());
+after(async () => {
+  server.close();
+  await db.pool.end();
+});
+beforeEach(() => loadData(db, buildSeed()));
 
 async function api(method, path, body) {
   const res = await fetch(base + path, {
@@ -160,4 +172,26 @@ test('dashboard returns totals', async () => {
 test('unknown ids return 404', async () => {
   assert.equal((await api('GET', '/employees/999')).status, 404);
   assert.equal((await api('GET', '/absences/999')).status, 404);
+});
+
+test('database itself blocks overlapping active absences', async () => {
+  const mon = nextMonday();
+  const insert = (status) => db.query(
+    `INSERT INTO absences (employee_id, type, start_date, end_date, days, reason, status)
+     VALUES (3, 'Other', $1, $1, 1, 'Direct insert', $2)`, [mon, status]);
+  await insert('Approved');
+  await insert('Rejected'); // rejected requests don't hold the dates
+  await assert.rejects(insert('Pending'), { code: '23P01' });
+});
+
+test('concurrent requests for the same dates: only one succeeds', async () => {
+  const mon = nextMonday();
+  const body = { employeeId: 3, type: 'Training', startDate: mon, endDate: mon, reason: 'Same day twice' };
+  const results = await Promise.all([api('POST', '/absences', body), api('POST', '/absences', body)]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [201, 409]);
+});
+
+test('search treats % and _ literally', async () => {
+  const r = await api('GET', '/employees?search=%25');
+  assert.equal(r.body.pagination.total, 0);
 });

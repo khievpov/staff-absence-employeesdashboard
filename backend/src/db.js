@@ -1,78 +1,58 @@
-// Tiny JSON-file data store. Keeps everything in memory and writes the whole
-// file atomically (temp file + rename) after each change.
-// Swap this module for a real database (PostgreSQL, MySQL, MongoDB) later —
-// services only use the functions exported here.
+// PostgreSQL connection pool and small query helpers.
+// Rows come back with camelCase keys (full_name -> fullName) so the API
+// returns the same JSON shape as before.
+require('dotenv').config({ quiet: true });
+const { Pool, types } = require('pg');
 
-const fs = require('fs');
-const path = require('path');
-const { buildSeed } = require('./seedData');
+types.setTypeParser(1082, (v) => v); // DATE -> 'YYYY-MM-DD' string, no time zone shifts
+types.setTypeParser(1700, (v) => parseFloat(v)); // NUMERIC -> number (e.g. 0.5 days)
+types.setTypeParser(20, (v) => parseInt(v, 10)); // COUNT(*) -> number
 
-const DB_FILE = process.env.DB_FILE || path.join(__dirname, '..', 'data', 'db.json');
+if (!process.env.DATABASE_URL) {
+  throw new Error('DATABASE_URL is not set. Copy backend/.env.example to backend/.env.');
+}
 
-let state = null;
+const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 10 });
 
-function load() {
-  if (state) return state;
-  if (DB_FILE !== ':memory:' && fs.existsSync(DB_FILE)) {
-    state = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-  } else {
-    state = buildSeed();
-    persist();
+const toCamel = (s) => s.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+
+function camelRow(row) {
+  const out = {};
+  for (const [k, v] of Object.entries(row)) out[toCamel(k)] = v;
+  return out;
+}
+
+/** Run a query; returns camelCase rows. */
+async function query(text, params = [], client = pool) {
+  const res = await client.query(text, params);
+  return res.rows.map(camelRow);
+}
+
+async function one(text, params, client) {
+  const rows = await query(text, params, client);
+  return rows[0] || null;
+}
+
+/**
+ * Run fn inside a transaction. fn receives { query, one } bound to the
+ * transaction's connection. Rolls back if fn throws.
+ */
+async function transaction(fn) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await fn({
+      query: (t, p) => query(t, p, client),
+      one: (t, p) => one(t, p, client),
+    });
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
   }
-  return state;
 }
 
-function persist() {
-  if (DB_FILE === ':memory:') return;
-  fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
-  const tmp = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
-  fs.renameSync(tmp, DB_FILE);
-}
-
-function nextId(collection) {
-  const db = load();
-  db.counters[collection] = (db.counters[collection] || 0) + 1;
-  return db.counters[collection];
-}
-
-function all(collection) {
-  return load()[collection];
-}
-
-function findById(collection, id) {
-  return all(collection).find((r) => r.id === Number(id)) || null;
-}
-
-function insert(collection, record) {
-  const now = new Date().toISOString();
-  const row = { id: nextId(collection), ...record, createdAt: now, updatedAt: now };
-  all(collection).push(row);
-  persist();
-  return row;
-}
-
-function update(collection, id, changes) {
-  const row = findById(collection, id);
-  if (!row) return null;
-  Object.assign(row, changes, { updatedAt: new Date().toISOString() });
-  persist();
-  return row;
-}
-
-function remove(collection, id) {
-  const rows = all(collection);
-  const idx = rows.findIndex((r) => r.id === Number(id));
-  if (idx === -1) return false;
-  rows.splice(idx, 1);
-  persist();
-  return true;
-}
-
-/** Reset to fresh seed data (used by `npm run seed` and tests). */
-function reset() {
-  state = buildSeed();
-  persist();
-}
-
-module.exports = { all, findById, insert, update, remove, reset, nextId };
+module.exports = { pool, query, one, transaction };

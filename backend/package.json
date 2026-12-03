@@ -7,11 +7,16 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "seed": "node src/seed.js",
+    "migrate": "node db/migrate.js",
+    "seed": "node db/seed.js",
+    "import-json": "node db/import-json.js",
+    "setup": "npm run migrate && npm run seed",
     "test": "node --test"
   },
   "dependencies": {
     "cors": "^2.8.5",
-    "express": "^4.21.2"
+    "dotenv": "^18.0.10",
+    "express": "^4.21.2",
+    "pg": "^8.23.1"
   }
 }

@@ -1,9 +1,9 @@
 const db = require('../db');
 const { validate } = require('../utils/validate');
-const { matchesSearch, sortRows, paginate } = require('../utils/query');
+const { Where, orderBy, paginated } = require('../utils/query');
 const { today } = require('../utils/dates');
 const { NotFoundError, ConflictError, ValidationError } = require('../utils/errors');
-const { DEPARTMENTS, EMPLOYEE_STATUSES, ACTIVE_ABSENCE_STATUSES, RULES } = require('../constants');
+const { DEPARTMENTS, EMPLOYEE_STATUSES, RULES } = require('../constants');
 
 const schema = {
   code: { type: 'string', label: 'Employee code', required: true, uppercase: true, pattern: /^[A-Za-z]{2,5}-\d{3,6}$/, patternMessage: 'Employee code must look like EMP-001' },
@@ -17,90 +17,115 @@ const schema = {
   status: { type: 'string', label: 'Status', enum: EMPLOYEE_STATUSES, default: 'Active' },
 };
 
-function checkBusinessRules(data, excludeId = null) {
+// API field -> column
+const COLUMNS = {
+  code: 'code', fullName: 'full_name', email: 'email', phone: 'phone', department: 'department',
+  position: 'position', hireDate: 'hire_date', annualLeaveQuota: 'annual_leave_quota', status: 'status',
+};
+
+async function checkBusinessRules(data, excludeId = 0) {
   const errors = {};
-  const others = db.all('employees').filter((e) => e.id !== excludeId);
-
-  if (data.code && others.some((e) => e.code === data.code)) errors.code = 'Employee code is already in use';
-  if (data.email && others.some((e) => e.email === data.email)) errors.email = 'Email is already registered to another employee';
+  if (data.code && await db.one('SELECT 1 FROM employees WHERE code = $1 AND id <> $2', [data.code, excludeId])) {
+    errors.code = 'Employee code is already in use';
+  }
+  if (data.email && await db.one('SELECT 1 FROM employees WHERE lower(email) = lower($1) AND id <> $2', [data.email, excludeId])) {
+    errors.email = 'Email is already registered to another employee';
+  }
   if (data.hireDate && data.hireDate > today()) errors.hireDate = 'Hire date cannot be in the future';
-
   if (Object.keys(errors).length) throw new ValidationError(errors);
 }
 
-function suggestNextCode() {
-  const max = db.all('employees').reduce((m, e) => {
-    const n = parseInt(String(e.code).split('-')[1], 10);
-    return Number.isFinite(n) && n > m ? n : m;
-  }, 0);
-  return `EMP-${String(max + 1).padStart(3, '0')}`;
+async function suggestNextCode() {
+  const row = await db.one(
+    `SELECT COALESCE(MAX(NULLIF(regexp_replace(code, '^.*-', ''), '')::int), 0) + 1 AS next
+     FROM employees WHERE code ~ '-[0-9]+$'`,
+  );
+  return `EMP-${String(row.next).padStart(3, '0')}`;
 }
 
-function list(query = {}) {
-  let rows = db.all('employees').filter((e) =>
-    matchesSearch(e, query.search, ['code', 'fullName', 'email', 'position', 'department', 'phone']));
-  if (query.department) rows = rows.filter((e) => e.department === query.department);
-  if (query.status) rows = rows.filter((e) => e.status === query.status);
-  rows = sortRows(rows, query.sortBy, query.order || 'asc',
-    ['code', 'fullName', 'email', 'department', 'position', 'hireDate', 'status', 'annualLeaveQuota'], 'code');
-  return paginate(rows, query.page, query.limit);
+async function list(query = {}) {
+  const where = new Where()
+    .search(query.search, ['code', 'full_name', 'email', 'position', 'department', 'phone'])
+    .add('department = ?', query.department)
+    .add('status = ?', query.status);
+  return paginated(db, {
+    select: '*',
+    from: 'FROM employees',
+    where,
+    order: orderBy(query.sortBy, query.order, COLUMNS, 'code', 'asc'),
+    page: query.page,
+    limit: query.limit,
+  });
 }
 
-function get(id) {
-  const emp = db.findById('employees', id);
+async function get(id) {
+  const emp = Number.isInteger(Number(id)) ? await db.one('SELECT * FROM employees WHERE id = $1', [Number(id)]) : null;
   if (!emp) throw new NotFoundError('Employee');
   return emp;
 }
 
-function create(body) {
+async function create(body) {
   const data = validate(body, schema);
-  checkBusinessRules(data);
-  return db.insert('employees', data);
+  await checkBusinessRules(data);
+  const fields = Object.keys(data);
+  return db.one(
+    `INSERT INTO employees (${fields.map((f) => COLUMNS[f]).join(', ')})
+     VALUES (${fields.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING *`,
+    fields.map((f) => data[f]),
+  );
 }
 
-function update(id, body) {
-  const existing = get(id);
+async function update(id, body) {
+  const existing = await get(id);
   const data = validate(body, schema, { partial: true });
-  checkBusinessRules(data, existing.id);
+  await checkBusinessRules(data, existing.id);
 
   if (data.status === 'Inactive' && existing.status === 'Active') {
-    const upcoming = db.all('absences').filter((a) =>
-      a.employeeId === existing.id && a.status === 'Pending');
-    if (upcoming.length) {
-      throw new ConflictError(`Cannot deactivate: employee has ${upcoming.length} pending absence request(s). Approve, reject or cancel them first.`);
+    const { n } = await db.one(`SELECT COUNT(*) AS n FROM absences WHERE employee_id = $1 AND status = 'Pending'`, [existing.id]);
+    if (n) {
+      throw new ConflictError(`Cannot deactivate: employee has ${n} pending absence request(s). Approve, reject or cancel them first.`);
     }
   }
-  return db.update('employees', existing.id, data);
+
+  const fields = Object.keys(data);
+  if (!fields.length) return existing;
+  return db.one(
+    `UPDATE employees SET ${fields.map((f, i) => `${COLUMNS[f]} = $${i + 1}`).join(', ')}
+     WHERE id = $${fields.length + 1} RETURNING *`,
+    [...fields.map((f) => data[f]), existing.id],
+  );
 }
 
-function remove(id) {
-  const existing = get(id);
-  const records = db.all('absences').filter((a) => a.employeeId === existing.id);
-  if (records.length) {
+async function remove(id) {
+  const existing = await get(id);
+  const { n } = await db.one('SELECT COUNT(*) AS n FROM absences WHERE employee_id = $1', [existing.id]);
+  if (n) {
     throw new ConflictError(
-      `Cannot delete ${existing.fullName}: they have ${records.length} absence record(s). Set the employee to Inactive instead to keep history.`,
-      { absenceCount: records.length },
+      `Cannot delete ${existing.fullName}: they have ${n} absence record(s). Set the employee to Inactive instead to keep history.`,
+      { absenceCount: n },
     );
   }
-  db.remove('employees', existing.id);
+  await db.query('DELETE FROM employees WHERE id = $1', [existing.id]);
 }
 
 /** Leave balance for one employee in a given year. */
-function balance(id, year = new Date().getFullYear()) {
-  const emp = get(id);
-  const y = String(year);
-  const annual = db.all('absences').filter((a) =>
-    a.employeeId === emp.id && a.type === 'Annual Leave' &&
-    ACTIVE_ABSENCE_STATUSES.includes(a.status) && a.startDate.startsWith(y));
-  const used = annual.filter((a) => a.status === 'Approved').reduce((s, a) => s + a.days, 0);
-  const pending = annual.filter((a) => a.status === 'Pending').reduce((s, a) => s + a.days, 0);
+async function balance(id, year) {
+  const emp = await get(id);
+  const y = /^\d{4}$/.test(String(year)) ? Number(year) : new Date().getFullYear();
+  const row = await db.one(
+    `SELECT COALESCE(SUM(days) FILTER (WHERE status = 'Approved'), 0) AS used,
+            COALESCE(SUM(days) FILTER (WHERE status = 'Pending'), 0)  AS pending
+     FROM absences
+     WHERE employee_id = $1 AND type = 'Annual Leave' AND EXTRACT(YEAR FROM start_date) = $2`,
+    [emp.id, y],
+  );
   return {
     employeeId: emp.id,
-    year: Number(y),
+    year: y,
     quota: emp.annualLeaveQuota,
-    used,
-    pending,
-    remaining: emp.annualLeaveQuota - used - pending,
+    used: row.used,
+    pending: row.pending,
+    remaining: emp.annualLeaveQuota - row.used - row.pending,
   };
 }
 

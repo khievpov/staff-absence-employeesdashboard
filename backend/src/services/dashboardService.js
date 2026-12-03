@@ -2,44 +2,59 @@ const db = require('../db');
 const dates = require('../utils/dates');
 const { ABSENCE_TYPES, DEPARTMENTS } = require('../constants');
 
-function stats() {
+async function stats() {
   const t = dates.today();
-  const year = t.slice(0, 4);
-  const employees = db.all('employees');
-  const active = employees.filter((e) => e.status === 'Active');
-  const absences = db.all('absences');
-  const empById = new Map(employees.map((e) => [e.id, e]));
+  const year = Number(t.slice(0, 4));
 
-  const approved = absences.filter((a) => a.status === 'Approved');
-  const outToday = approved
-    .filter((a) => a.startDate <= t && a.endDate >= t)
-    .map((a) => ({
-      id: a.id, type: a.type, startDate: a.startDate, endDate: a.endDate,
-      employeeName: empById.get(a.employeeId)?.fullName || 'Unknown',
-      department: empById.get(a.employeeId)?.department || '',
-    }));
+  const totals = await db.one(
+    `SELECT
+       (SELECT COUNT(*) FROM employees) AS employees,
+       (SELECT COUNT(*) FROM employees WHERE status = 'Active') AS active_employees,
+       (SELECT COUNT(*) FROM absences WHERE status = 'Pending') AS pending_requests,
+       (SELECT COALESCE(SUM(days), 0) FROM absences
+          WHERE status = 'Approved' AND EXTRACT(YEAR FROM start_date) = $1) AS approved_days_this_year`,
+    [year],
+  );
 
-  const in7 = dates.addDays(t, 7);
-  const upcoming = approved
-    .filter((a) => a.startDate > t && a.startDate <= in7)
-    .sort((a, b) => a.startDate.localeCompare(b.startDate))
-    .map((a) => ({
-      id: a.id, type: a.type, startDate: a.startDate, endDate: a.endDate,
-      employeeName: empById.get(a.employeeId)?.fullName || 'Unknown',
-    }));
+  const outToday = await db.query(
+    `SELECT a.id, a.type, a.start_date, a.end_date, e.full_name AS employee_name, e.department
+     FROM absences a JOIN employees e ON e.id = a.employee_id
+     WHERE a.status = 'Approved' AND $1::date BETWEEN a.start_date AND a.end_date
+     ORDER BY e.full_name`,
+    [t],
+  );
 
-  const thisYear = approved.filter((a) => a.startDate.startsWith(year));
+  const upcoming = await db.query(
+    `SELECT a.id, a.type, a.start_date, a.end_date, e.full_name AS employee_name
+     FROM absences a JOIN employees e ON e.id = a.employee_id
+     WHERE a.status = 'Approved' AND a.start_date > $1::date AND a.start_date <= $1::date + 7
+     ORDER BY a.start_date`,
+    [t],
+  );
 
-  const byType = ABSENCE_TYPES.map((type) => ({
-    type, days: thisYear.filter((a) => a.type === type).reduce((s, a) => s + a.days, 0),
-  })).filter((r) => r.days > 0);
+  const byTypeRows = await db.query(
+    `SELECT type, SUM(days) AS days FROM absences
+     WHERE status = 'Approved' AND EXTRACT(YEAR FROM start_date) = $1 GROUP BY type`,
+    [year],
+  );
+  const byDeptRows = await db.query(
+    `SELECT e.department, SUM(a.days) AS days
+     FROM absences a JOIN employees e ON e.id = a.employee_id
+     WHERE a.status = 'Approved' AND EXTRACT(YEAR FROM a.start_date) = $1 GROUP BY e.department`,
+    [year],
+  );
+  const monthlyRows = await db.query(
+    `SELECT to_char(start_date, 'YYYY-MM') AS month, SUM(days) AS days FROM absences
+     WHERE status = 'Approved' AND start_date >= date_trunc('month', $1::date) - interval '5 months'
+     GROUP BY 1`,
+    [t],
+  );
 
-  const byDepartment = DEPARTMENTS.map((department) => ({
-    department,
-    days: thisYear.filter((a) => empById.get(a.employeeId)?.department === department).reduce((s, a) => s + a.days, 0),
-  }));
+  const typeDays = new Map(byTypeRows.map((r) => [r.type, r.days]));
+  const deptDays = new Map(byDeptRows.map((r) => [r.department, r.days]));
+  const monthDays = new Map(monthlyRows.map((r) => [r.month, r.days]));
 
-  // Last 6 months of approved absence days, by start month.
+  // Last 6 months, filling months with no absences with 0.
   const months = [];
   const now = new Date(`${t}T00:00:00Z`);
   for (let i = 5; i >= 0; i -= 1) {
@@ -48,24 +63,25 @@ function stats() {
     months.push({
       month: key,
       label: d.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' }),
-      days: approved.filter((a) => a.startDate.startsWith(key)).reduce((s, a) => s + a.days, 0),
+      days: monthDays.get(key) || 0,
     });
   }
 
   return {
     today: t,
     totals: {
-      employees: employees.length,
-      activeEmployees: active.length,
+      employees: totals.employees,
+      activeEmployees: totals.activeEmployees,
       outToday: outToday.length,
-      pendingRequests: absences.filter((a) => a.status === 'Pending').length,
-      approvedDaysThisYear: thisYear.reduce((s, a) => s + a.days, 0),
-      absenceRateToday: active.length ? Math.round((outToday.length / active.length) * 1000) / 10 : 0,
+      pendingRequests: totals.pendingRequests,
+      approvedDaysThisYear: totals.approvedDaysThisYear,
+      absenceRateToday: totals.activeEmployees
+        ? Math.round((outToday.length / totals.activeEmployees) * 1000) / 10 : 0,
     },
     outToday,
     upcoming,
-    byType,
-    byDepartment,
+    byType: ABSENCE_TYPES.map((type) => ({ type, days: typeDays.get(type) || 0 })).filter((r) => r.days > 0),
+    byDepartment: DEPARTMENTS.map((department) => ({ department, days: deptDays.get(department) || 0 })),
     monthly: months,
   };
 }
